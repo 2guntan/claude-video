@@ -15,9 +15,15 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).parent.resolve()
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from config import frame_cap, get_config  # noqa: E402
+# Above either bound, the transcript goes to a file in the work dir (Read/Grep
+# selectively) instead of being inlined into the report — an hour-long video's
+# transcript would otherwise dump 10k+ tokens into context unconditionally.
+TRANSCRIPT_INLINE_MAX_SEGMENTS = 200
+TRANSCRIPT_INLINE_MAX_CHARS = 12_000
+
+from config import frame_cap, get_config, sanitize_sub_langs  # noqa: E402
 from download import download, fetch_captions, is_url  # noqa: E402
-from frames import MAX_FPS, auto_fps, auto_fps_focus, extract_at_timestamps, extract_keyframes, extract_scene_or_uniform, format_time, get_metadata, merge_frames, parse_time, parse_timestamps  # noqa: E402
+from frames import MAX_FPS, auto_fps, auto_fps_focus, extract_at_timestamps, extract_keyframes, extract_scene_or_uniform, format_time, get_metadata, make_contact_sheets, merge_frames, parse_grid, parse_time, parse_timestamps  # noqa: E402
 from transcribe import filter_range, format_transcript, parse_vtt  # noqa: E402
 from whisper import load_api_key, transcribe_video  # noqa: E402
 
@@ -61,6 +67,21 @@ def main() -> int:
         help="Force a specific Whisper backend. Default: prefer Groq, fall back to OpenAI.",
     )
     ap.add_argument(
+        "--grid",
+        type=str,
+        default=None,
+        help="Tile frames into COLSxROWS contact sheets (e.g. 3x3) with timestamps "
+             "burned in. Triage mode: read a few sheets instead of every frame, then "
+             "re-run with --timestamps for full-res detail where it matters.",
+    )
+    ap.add_argument(
+        "--sub-langs",
+        type=str,
+        default=None,
+        help="yt-dlp subtitle language patterns (comma-separated, e.g. 'fr.*,en.*'). "
+             "Default: WATCH_SUB_LANGS from ~/.config/watch/.env, else en.*",
+    )
+    ap.add_argument(
         "--no-dedup",
         action="store_true",
         help="Disable near-duplicate frame removal. Keeps visually identical "
@@ -79,6 +100,8 @@ def main() -> int:
         raise SystemExit("--max-frames must be greater than zero")
     budget_cap = max_frames if max_frames is not None else 100
     cue_timestamps = parse_timestamps(args.timestamps)
+    grid = parse_grid(args.grid)
+    sub_langs = sanitize_sub_langs(args.sub_langs) if args.sub_langs else str(config["sub_langs"])
 
     if args.out_dir:
         work = Path(args.out_dir).expanduser().resolve()
@@ -94,9 +117,12 @@ def main() -> int:
     transcript_source: str | None = None
     video_path: str | None = None
 
-    if url_source:
+    # Caption-only probe is worthwhile only when it can spare us the video
+    # download (transcript detail). Every other detail downloads the video
+    # anyway, and download() fetches subs + metadata in the same yt-dlp call.
+    if url_source and detail == "transcript":
         print("[watch] checking metadata/captions via yt-dlp…", file=sys.stderr)
-        dl = fetch_captions(args.source, work / "download")
+        dl = fetch_captions(args.source, work / "download", sub_langs=sub_langs)
         if dl.get("subtitle_path"):
             try:
                 transcript_segments = parse_vtt(dl["subtitle_path"])
@@ -122,6 +148,7 @@ def main() -> int:
                 args.source,
                 work / "download",
                 audio_only=audio_only,
+                sub_langs=sub_langs,
             )
         else:
             print("[watch] using local file…", file=sys.stderr)
@@ -227,6 +254,15 @@ def main() -> int:
     if cue_frames:
         frames = merge_frames(frames, cue_frames)
 
+    sheets: list[dict] = []
+    sheet_meta: dict = {}
+    if grid and frames:
+        print(
+            f"[watch] tiling {len(frames)} frames into {grid[0]}x{grid[1]} contact sheets…",
+            file=sys.stderr,
+        )
+        sheets, sheet_meta = make_contact_sheets(frames, work / "frames", grid=grid)
+
     if not transcript_segments and dl.get("subtitle_path"):
         try:
             all_segments = parse_vtt(dl["subtitle_path"])
@@ -305,6 +341,8 @@ def main() -> int:
             f"- **Cue frames:** {len(cue_frames)} at transcript-flagged timestamps "
             f"(transcript-cue{drop_note})"
         )
+    if sheets:
+        print(f"- **Contact sheets:** {len(sheets)} ({sheet_meta.get('grid')} grid, {len(frames)} cells)")
     if frames:
         print(f"- **Frame size:** max {args.resolution}px wide, max 1998px tall")
     if transcript_segments:
@@ -336,7 +374,26 @@ def main() -> int:
     print()
     print("## Frames")
     print()
-    if frames:
+    if sheets:
+        label_note = (
+            "each cell has its `t=MM:SS` burned into the corner"
+            if sheet_meta.get("labeled")
+            else "cells are unlabeled — use the per-sheet legend below (left→right, top→bottom)"
+        )
+        print(
+            f"**Read each contact sheet below with the Read tool.** "
+            f"{sheet_meta.get('grid', '')} grid, chronological; {label_note}. "
+            f"For full-res detail on any cell, re-run with `--timestamps <t1,t2,…>`. "
+            f"Individual full-size frames remain at `{work / 'frames'}`."
+        )
+        print()
+        for i, sheet in enumerate(sheets):
+            print(
+                f"- `{sheet['path']}` "
+                f"({format_time(sheet['start'])} → {format_time(sheet['end'])}; "
+                f"cells: {', '.join(sheet['cells'])})"
+            )
+    elif frames:
         print(f"Frames live at: `{work / 'frames'}`")
         print()
         print(
@@ -362,9 +419,30 @@ def main() -> int:
         else:
             print(f"_Source: {label}._")
         print()
-        print("```")
-        print(transcript_text)
-        print("```")
+        lines = transcript_text.splitlines()
+        overflow = (
+            len(transcript_segments) > TRANSCRIPT_INLINE_MAX_SEGMENTS
+            or len(transcript_text) > TRANSCRIPT_INLINE_MAX_CHARS
+        )
+        if overflow:
+            transcript_file = work / "transcript.md"
+            transcript_file.write_text(transcript_text + "\n", encoding="utf-8")
+            print(
+                f"Transcript is long ({len(transcript_segments)} segments, "
+                f"{len(transcript_text) // 1000}k chars) — written to `{transcript_file}` "
+                "instead of inlined. **Read or Grep that file for the sections you need** "
+                "(timestamped `[MM:SS]` lines). Preview:"
+            )
+            print()
+            print("```")
+            print("\n".join(lines[:8]))
+            print(f"[… {max(0, len(lines) - 12)} lines — see {transcript_file.name} …]")
+            print("\n".join(lines[-4:]))
+            print("```")
+        else:
+            print("```")
+            print(transcript_text)
+            print("```")
     elif detail == "transcript":
         print(
             "_No transcript available at transcript detail. Captions were missing and Whisper was "

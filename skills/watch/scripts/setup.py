@@ -56,6 +56,11 @@ OPENAI_API_KEY=
 # Allowed values: transcript | efficient | balanced | token-burner
 # Keep the value on its own line with no trailing comment.
 # WATCH_DETAIL=balanced
+
+# Subtitle languages to request (comma-separated yt-dlp patterns, first match
+# preferred). Videos in other languages fall back to paid Whisper transcription,
+# so list the languages you actually watch. Never use "all".
+# WATCH_SUB_LANGS=en.*
 """
 
 
@@ -242,7 +247,7 @@ def _status() -> dict:
     can_proceed = (not missing) and (has_key or setup_complete)
 
     cfg = get_config()
-    return {
+    snapshot = {
         "status": status,
         "can_proceed": can_proceed,
         "first_run": not setup_complete,
@@ -252,8 +257,58 @@ def _status() -> dict:
         "has_api_key": has_key,
         "config_file": str(CONFIG_FILE),
         "watch_detail": cfg["detail"],
+        "watch_sub_langs": cfg["sub_langs"],
         "platform": platform.system(),
     }
+    if not setup_complete:
+        snapshot["agent_instructions"] = _first_run_instructions(snapshot)
+    return snapshot
+
+
+def _first_run_instructions(s: dict) -> list[str]:
+    """Step-by-step first-run guidance for the invoking agent.
+
+    Lives here (not in SKILL.md) so the choreography is only in context when a
+    first run actually happens — progressive disclosure keeps SKILL.md small.
+    """
+    installer = str(Path(__file__).resolve())
+    steps: list[str] = []
+    if s["missing_binaries"]:
+        steps.append(
+            f"1. Binaries missing ({', '.join(s['missing_binaries'])}). Run "
+            f"`python3 {installer}` — it auto-installs via brew on macOS and prints "
+            "exact commands elsewhere. Confirm the binaries land before continuing."
+        )
+    steps.append(
+        f"{len(steps) + 1}. Run `python3 {installer}` (idempotent) so it scaffolds "
+        f"{s['config_file']} with placeholders BEFORE you write any values into it."
+    )
+    if not s["has_api_key"]:
+        steps.append(
+            f"{len(steps) + 1}. Encourage (don't require) a Whisper API key via AskUserQuestion: "
+            "Groq preferred (cheaper/faster, console.groq.com/keys) or OpenAI "
+            "(platform.openai.com/api-keys). Write GROQ_API_KEY=... or OPENAI_API_KEY=... "
+            f"into {s['config_file']}. If declined, proceed keyless — videos without "
+            "captions come back frames-only (--no-whisper)."
+        )
+    steps.append(
+        f"{len(steps) + 1}. Ask the default-detail preference via AskUserQuestion, options in "
+        "this exact order (lightest→heaviest), keep '(recommended)' on balanced even though "
+        "it is not first: transcript (no frames) | efficient (keyframes, cap 50) | "
+        "balanced (recommended; scene-aware, cap 100) | token-burner (uncapped). "
+        f"Write WATCH_DETAIL=<value> into {s['config_file']} on its own line with NO "
+        "trailing comment. If skipped, keep balanced."
+    )
+    steps.append(
+        f"{len(steps) + 1}. If the user watches non-English videos, set "
+        f"WATCH_SUB_LANGS (e.g. fr.*,en.*) in {s['config_file']} so free native captions "
+        "are used instead of paid Whisper. Default: en.*"
+    )
+    steps.append(
+        f"{len(steps) + 1}. Write SETUP_COMPLETE=true into {s['config_file']}. "
+        "Never re-ask these preferences once set."
+    )
+    return steps
 
 
 def cmd_check() -> int:

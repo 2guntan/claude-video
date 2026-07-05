@@ -10,8 +10,21 @@ CONFIG_DIR = Path.home() / ".config" / "watch"
 CONFIG_FILE = CONFIG_DIR / ".env"
 
 DEFAULT_DETAIL = "balanced"
+# Subtitle languages requested from yt-dlp. Comma-separated yt-dlp patterns.
+# "all" is never allowed — YouTube exposes hundreds of auto-translated tracks
+# and requesting them all stalls for minutes before the download starts.
+DEFAULT_SUB_LANGS = "en.*"
 
 DETAILS = {"transcript", "efficient", "balanced", "token-burner"}
+
+
+def sanitize_sub_langs(value: str | None) -> str:
+    """Normalize a WATCH_SUB_LANGS value: strip blanks and the 'all' token."""
+    if not value:
+        return DEFAULT_SUB_LANGS
+    tokens = [t.strip() for t in value.split(",")]
+    tokens = [t for t in tokens if t and t.lower() != "all"]
+    return ",".join(tokens) if tokens else DEFAULT_SUB_LANGS
 
 
 def read_env_file(path: Path | None = None) -> dict[str, str]:
@@ -56,8 +69,15 @@ def get_config() -> dict[str, object]:
     if detail not in DETAILS:
         detail = DEFAULT_DETAIL
 
+    sub_langs = sanitize_sub_langs(
+        os.environ.get("WATCH_SUB_LANGS")
+        or file_values.get("WATCH_SUB_LANGS")
+        or DEFAULT_SUB_LANGS
+    )
+
     return {
         "detail": detail,
+        "sub_langs": sub_langs,
         "config_file": str(CONFIG_FILE),
     }
 

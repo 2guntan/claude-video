@@ -573,6 +573,111 @@ def extract_scene_or_uniform(
     }
 
 
+def parse_grid(value: str | None) -> tuple[int, int] | None:
+    """Parse a COLSxROWS grid spec like ``3x3`` into (cols, rows)."""
+    if not value:
+        return None
+    m = re.fullmatch(r"(\d+)[xX](\d+)", value.strip())
+    if not m:
+        raise SystemExit(f"Cannot parse grid spec: {value!r} (expected COLSxROWS, e.g. 3x3)")
+    cols, rows = int(m.group(1)), int(m.group(2))
+    if cols < 1 or rows < 1 or cols * rows < 2:
+        raise SystemExit("--grid must have at least 2 cells")
+    return cols, rows
+
+
+def _label_tile(src: Path, dst: Path, tile_width: int, label: str) -> bool:
+    """Scale one frame to tile size and burn a timestamp label into the corner.
+
+    Returns False if drawtext is unavailable (ffmpeg without freetype) so the
+    caller can fall back to unlabeled tiles + a printed legend.
+    """
+    text = label.replace(":", r"\:").replace("'", "")
+    vf = (
+        f"scale={tile_width}:-2,"
+        f"drawtext=text='{text}':fontcolor=white:fontsize=(h/10):"
+        "box=1:boxcolor=black@0.6:boxborderw=4:x=6:y=h-th-6"
+    )
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(src), "-vf", vf, "-q:v", "4", str(dst),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode == 0 and dst.exists():
+        return True
+    # Fallback: plain scale, no label.
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(src), "-vf", f"scale={tile_width}:-2", "-q:v", "4", str(dst),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0 or not dst.exists():
+        raise SystemExit(f"ffmpeg tile scaling failed: {result.stderr.strip()}")
+    return False
+
+
+def make_contact_sheets(
+    frames: list[dict],
+    out_dir: Path,
+    grid: tuple[int, int] = (3, 3),
+    tile_width: int = 384,
+) -> tuple[list[dict], dict]:
+    """Tile selected frames into labeled contact sheets (triage mode).
+
+    Each sheet is a cols x rows mosaic; every cell carries its ``t=MM:SS``
+    burned into the corner (when ffmpeg has freetype; otherwise use the
+    per-sheet legend in the returned dicts). Reading N sheets costs far fewer
+    image tokens and tool calls than reading N*cells individual frames —
+    scan the sheets, then re-run with --timestamps for full-res moments.
+    """
+    if shutil.which("ffmpeg") is None:
+        raise SystemExit("ffmpeg is not installed. Install with: brew install ffmpeg")
+    if not frames:
+        return [], {"labeled": False, "sheet_count": 0}
+
+    cols, rows = grid
+    per_sheet = cols * rows
+    tiles_dir = out_dir / "tiles"
+    tiles_dir.mkdir(parents=True, exist_ok=True)
+    for existing in [*out_dir.glob("sheet_*.jpg"), *tiles_dir.glob("tile_*.jpg")]:
+        existing.unlink()
+
+    labeled = True
+    for i, frame in enumerate(frames):
+        ok = _label_tile(
+            Path(frame["path"]),
+            tiles_dir / f"tile_{i:04d}.jpg",
+            tile_width,
+            format_time(frame["timestamp_seconds"]),
+        )
+        labeled = labeled and ok
+
+    sheets: list[dict] = []
+    for s in range(0, len(frames), per_sheet):
+        batch = frames[s:s + per_sheet]
+        sheet_path = out_dir / f"sheet_{len(sheets):03d}.jpg"
+        cmd = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-start_number", str(s),
+            "-i", str(tiles_dir / "tile_%04d.jpg"),
+            "-frames:v", "1",
+            "-vf", f"tile={cols}x{rows}:padding=2:color=black",
+            "-q:v", "4",
+            str(sheet_path),
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0 or not sheet_path.exists():
+            raise SystemExit(f"ffmpeg tiling failed: {result.stderr.strip()}")
+        sheets.append({
+            "path": str(sheet_path),
+            "start": batch[0]["timestamp_seconds"],
+            "end": batch[-1]["timestamp_seconds"],
+            "cells": [format_time(f["timestamp_seconds"]) for f in batch],
+        })
+
+    return sheets, {"labeled": labeled, "sheet_count": len(sheets), "grid": f"{cols}x{rows}"}
+
+
 def extract_keyframes(
     video_path: str,
     out_dir: Path,

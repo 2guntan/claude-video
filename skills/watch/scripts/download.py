@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 
 
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".flv", ".wmv"}
+DEFAULT_SUB_LANGS = "en.*"
 
 
 def is_url(source: str) -> bool:
@@ -41,15 +42,28 @@ def resolve_local(path: str) -> dict:
     }
 
 
-def _pick_subtitle(out_dir: Path) -> Path | None:
+def _pick_subtitle(out_dir: Path, sub_langs: str = DEFAULT_SUB_LANGS) -> Path | None:
+    """Pick the best VTT, preferring languages in configured order.
+
+    Each pattern's language prefix (``fr.*`` → ``fr``) is matched against the
+    filename's language marker (``video.fr.vtt``). First configured language
+    with a hit wins; otherwise fall back to the first candidate.
+    """
     candidates = sorted(out_dir.glob("video*.vtt"))
     if not candidates:
         return None
-    preferred = [
-        c for c in candidates
-        if any(marker in c.name for marker in (".en.", ".en-US.", ".en-GB.", ".en-orig."))
-    ]
-    return preferred[0] if preferred else candidates[0]
+    for pattern in sub_langs.split(","):
+        prefix = pattern.strip().split(".")[0].split("-")[0]
+        if not prefix:
+            continue
+        preferred = [
+            c for c in candidates
+            if any(part == prefix or part.startswith(prefix + "-")
+                   for part in c.name.split("."))
+        ]
+        if preferred:
+            return preferred[0]
+    return candidates[0]
 
 
 def _pick_video(out_dir: Path) -> Path | None:
@@ -62,7 +76,7 @@ def _pick_video(out_dir: Path) -> Path | None:
     return None
 
 
-def fetch_captions(url: str, out_dir: Path) -> dict:
+def fetch_captions(url: str, out_dir: Path, sub_langs: str = DEFAULT_SUB_LANGS) -> dict:
     """Fetch metadata and best available VTT captions without downloading video."""
     if shutil.which("yt-dlp") is None:
         raise SystemExit("yt-dlp is not installed. Install with: brew install yt-dlp")
@@ -75,7 +89,7 @@ def fetch_captions(url: str, out_dir: Path) -> dict:
         "--write-info-json",
         "--write-subs",
         "--write-auto-subs",
-        "--sub-langs", "en.*",
+        "--sub-langs", sub_langs,
         "--sub-format", "vtt",
         "--convert-subs", "vtt",
         "--no-playlist",
@@ -85,7 +99,7 @@ def fetch_captions(url: str, out_dir: Path) -> dict:
         url,
     ]
     subprocess.run(cmd, stdout=sys.stderr, stderr=sys.stderr)
-    subtitle = _pick_subtitle(out_dir)
+    subtitle = _pick_subtitle(out_dir, sub_langs)
     info = _read_info(out_dir / "video.info.json", url)
     return {
         "video_path": None,
@@ -116,6 +130,7 @@ def download_url(
     url: str,
     out_dir: Path,
     audio_only: bool = False,
+    sub_langs: str = DEFAULT_SUB_LANGS,
 ) -> dict:
     if shutil.which("yt-dlp") is None:
         raise SystemExit("yt-dlp is not installed. Install with: brew install yt-dlp")
@@ -132,7 +147,7 @@ def download_url(
         "--write-info-json",
         "--write-subs",
         "--write-auto-subs",
-        "--sub-langs", "en.*",
+        "--sub-langs", sub_langs,
         "--sub-format", "vtt",
         "--convert-subs", "vtt",
         "--no-playlist",
@@ -151,7 +166,7 @@ def download_url(
             f"yt-dlp did not produce a video file in {out_dir} (exit {result.returncode})"
         )
 
-    subtitle = _pick_subtitle(out_dir)
+    subtitle = _pick_subtitle(out_dir, sub_langs)
     info = _read_info(out_dir / "video.info.json", url)
 
     return {
@@ -166,9 +181,10 @@ def download(
     source: str,
     out_dir: Path,
     audio_only: bool = False,
+    sub_langs: str = DEFAULT_SUB_LANGS,
 ) -> dict:
     if is_url(source):
-        return download_url(source, out_dir, audio_only=audio_only)
+        return download_url(source, out_dir, audio_only=audio_only, sub_langs=sub_langs)
     return resolve_local(source)
 
 

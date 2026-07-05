@@ -62,3 +62,21 @@ def test_download_url_requests_english_only(monkeypatch, tmp_path):
     with pytest.raises(SystemExit):
         download.download_url(URL, tmp_path / "download")
     _assert_english_only(_sub_langs(calls[0]))
+
+
+def test_custom_sub_langs_pass_through(monkeypatch, tmp_path):
+    calls = _capture_argv(monkeypatch)
+    download.fetch_captions(URL, tmp_path / "download", sub_langs="fr.*,en.*")
+    assert _sub_langs(calls[0]) == "fr.*,en.*"
+    with pytest.raises(SystemExit):
+        download.download_url(URL, tmp_path / "dl2", sub_langs="fr.*,en.*")
+    assert _sub_langs(calls[1]) == "fr.*,en.*"
+
+
+def test_pick_subtitle_prefers_configured_language_order(tmp_path):
+    for name in ("video.en.vtt", "video.fr.vtt", "video.de.vtt"):
+        (tmp_path / name).write_text("WEBVTT\n", encoding="utf-8")
+    assert download._pick_subtitle(tmp_path, "fr.*,en.*").name == "video.fr.vtt"
+    assert download._pick_subtitle(tmp_path, "en.*").name == "video.en.vtt"
+    # No configured language present → first candidate fallback.
+    assert download._pick_subtitle(tmp_path, "ja.*").name == "video.de.vtt"

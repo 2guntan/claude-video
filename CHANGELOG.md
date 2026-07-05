@@ -2,6 +2,18 @@
 
 All notable changes to `/watch` are documented here.
 
+## [0.3.0] — 2026-07-05
+
+### Added
+- **Contact-sheet triage mode (`--grid CxR`)** — tiles selected frames into labeled mosaics (timestamp burned into each cell via drawtext; falls back to an unlabeled grid + printed legend when ffmpeg lacks freetype). Reading a few sheets costs a fraction of the image tokens and tool calls of reading every frame; pair with a `--timestamps` re-run at full resolution for a two-pass workflow.
+- **Configurable caption languages** — `WATCH_SUB_LANGS` in `~/.config/watch/.env` and `--sub-langs` on the CLI (comma-separated yt-dlp patterns, first match preferred; `all` is always stripped). Non-English videos now use free native captions instead of falling back to paid Whisper.
+- **Transcript overflow to file** — transcripts past 200 segments or ~12k chars are written to `transcript.md` in the work dir with a short inline preview, instead of dumping the whole thing into the agent's context. The agent Reads/Greps the sections it needs.
+- **First-run guidance in `setup.py --json`** — an `agent_instructions` field now carries the step-by-step setup choreography, so SKILL.md no longer has to (progressive disclosure).
+
+### Changed
+- **SKILL.md cut from 268 to ~105 lines (~66% fewer tokens per invocation)** — setup choreography moved into `setup.py` output, duplicated detail-mode/flag docs consolidated, full security write-up moved to the README (a summary remains).
+- The caption-only yt-dlp probe now runs only at `--detail transcript` (where it can spare the video download). Other detail modes get subs and metadata from the download call itself, removing a duplicate metadata fetch on every URL watch.
+
 ## [0.2.0] — 2026-06-29
 
 ### Added

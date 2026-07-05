@@ -193,6 +193,8 @@ Other knobs (passed to `scripts/watch.py`):
 - `--detail transcript|efficient|balanced|token-burner` — fidelity/speed dial. `transcript` skips frames (transcript only); `efficient` uses fast keyframes (cap 50); `balanced` uses scene-aware frames (cap 100); `token-burner` is scene-aware and uncapped.
 - `--timestamps T1,T2,…` — grab a frame at each absolute timestamp (`SS`/`MM:SS`/`HH:MM:SS`). Claude reads the transcript first, then targets the moments the presenter flags ("look here", "as you can see"). Added on top of the detail frames (reserved against the cap); out-of-window cues are dropped in focus mode; with `--detail transcript` these become the only frames.
 - `--max-frames N` — lower the frame cap for a tighter token budget.
+- `--grid CxR` — tile frames into contact sheets (e.g. `3x3`) with timestamps burned into each cell. Triage mode: a few sheets cost far fewer image tokens than reading every frame; follow up with `--timestamps` at full resolution where it matters.
+- `--sub-langs 'fr.*,en.*'` — caption languages to request (default `en.*`; set `WATCH_SUB_LANGS` in `~/.config/watch/.env` for a permanent default). Non-English videos then use free native captions instead of paid Whisper.
 - `--resolution W` — bump frame width to 1024 px when Claude needs to read on-screen text (slides, terminals, code).
 - `--fps F` — override the auto-fps calculation (still capped at 2 fps).
 - `--whisper groq|openai` — force a specific Whisper backend.
@@ -204,6 +206,20 @@ Other knobs (passed to `scripts/watch.py`):
 
 - **Long-video accuracy depends on the detail mode.** On the capped modes (`efficient`, default `balanced`) coverage thins out past ~10 minutes — the frame cap spreads across the whole clip, so the script prints a "sparse scan" warning and you're better off re-running focused with `--start`/`--end`. `token-burner` lifts the cap and keeps *every* scene-change frame across the full video, so it stays complete on longer clips at the cost of more image tokens. The 10-minute mark is guidance for the capped modes, not a hard ceiling.
 - **Detail is one dial.** Defaults are balanced: scene-aware frames, 2 fps max, 100-frame cap. Use `--detail efficient` for a fast 50-frame keyframe pass, or `--detail token-burner` for uncapped scene candidates. Set `WATCH_DETAIL` in `~/.config/watch/.env` to change the default.
+
+## Security & data flow
+
+**What the skill does:**
+
+- Runs `yt-dlp` locally to download the video and pull native captions (public data only; the request goes directly to whatever host the URL points at — no logins, no session cookies, no posting).
+- Runs `ffmpeg` / `ffprobe` locally to extract frames, contact sheets, and (when Whisper is needed) a mono 16 kHz audio clip.
+- Sends the extracted **audio clip only** — never the video — to Groq's Whisper API (`api.groq.com`) when `GROQ_API_KEY` is set, or OpenAI's (`api.openai.com`) when `OPENAI_API_KEY` is set and Groq is not (or `--whisper openai` is forced). This happens only when native captions are missing and Whisper isn't disabled with `--no-whisper`.
+- Writes the downloaded video, frames, audio, and transcript to a working directory under the system temp dir (or `--out-dir`).
+- Reads/creates `~/.config/watch/.env` (mode `0600`) for API keys and preferences; falls back to `.env` in the current working directory.
+
+**What it does NOT do:** share keys between providers (each key only goes to its own API), log or write keys to stdout/stderr/output files, or persist anything outside the working directory and `~/.config/watch/.env`.
+
+Review the bundled scripts before first use: `watch.py` (entry), `download.py` (yt-dlp), `frames.py` (ffmpeg), `transcribe.py` (captions), `whisper.py` (API clients), `setup.py` (preflight/installer), `config.py` (shared config).
 
 ## Structure
 
